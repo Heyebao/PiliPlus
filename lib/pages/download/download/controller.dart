@@ -5,7 +5,8 @@ import 'package:PiliPlus/models_new/download/download_info.dart';
 import 'package:PiliPlus/pages/common/multi_select/base.dart'
     show BaseMultiSelectMixin;
 import 'package:PiliPlus/services/download/download_service.dart';
-import 'package:PiliPlus/utils/storage.dart';
+import 'package:PiliPlus/utils/accounts.dart';
+import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
@@ -16,6 +17,44 @@ class DownloadController extends GetxController
   final _downloadService = Get.find<DownloadService>();
   final seasons = RxList<DownloadSeasonInfo>();
   final flag = RxInt(0);
+  bool _syncingWatchProgress = false;
+
+  Future<void> syncWatchProgress() async {
+    if (_syncingWatchProgress) return;
+    final account = Accounts.history;
+    if (account is! LoginAccount) {
+      SmartDialog.showToast('请先登录观看历史账号');
+      return;
+    }
+
+    _syncingWatchProgress = true;
+    SmartDialog.showLoading(msg: '正在同步观看进度');
+    String message;
+    try {
+      final result = await _downloadService.syncWatchProgress(account);
+      final unchanged =
+          result.total -
+          result.updated -
+          result.completed -
+          result.retained -
+          result.unmatched;
+      message = result.total == 0
+          ? '暂无已下载的视频'
+          : '已缓存 ${result.total} 个\n'
+                '更新进度 ${result.updated} 个，新增已看完 ${result.completed} 个\n'
+                '保留本地 ${result.retained} 个，无变化 $unchanged 个\n'
+                '本次未匹配 ${result.unmatched} 个'
+                '${result.limited ? '\n部分较早的历史记录未检查' : ''}';
+    } on StateError catch (error) {
+      message = error.message;
+    } catch (_) {
+      message = '同步观看进度失败，请稍后重试';
+    } finally {
+      await SmartDialog.dismiss(status: SmartStatus.loading);
+      _syncingWatchProgress = false;
+    }
+    SmartDialog.showToast(message);
+  }
 
   @override
   List<DownloadSeasonInfo> get list => seasons;
@@ -89,12 +128,8 @@ class DownloadController extends GetxController
       title: const Text('确定删除选中视频？'),
       onConfirm: () async {
         SmartDialog.showLoading();
-        final watchProgress = GStorage.watchProgress;
         for (final season in allChecked) {
           for (final page in season.pages) {
-            await watchProgress.deleteAll(
-              page.entries.map((e) => e.cid.toString()),
-            );
             await _downloadService.deletePage(
               pageDirPath: page.dirPath,
               refresh: false,

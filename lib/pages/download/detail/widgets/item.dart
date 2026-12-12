@@ -15,12 +15,12 @@ import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
 import 'package:PiliPlus/pages/common/multi_select/base.dart';
 import 'package:PiliPlus/pages/download/downloading/view.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
+import 'package:PiliPlus/services/download/watch_progress.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
 import 'package:PiliPlus/utils/extension/num_ext.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
-import 'package:PiliPlus/utils/storage.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
@@ -272,12 +272,17 @@ class DetailItem extends StatelessWidget {
                   entry.qaBadge,
                   if (progress != null)
                     ListenableBuilder(
-                      listenable: progress!,
+                      listenable: Listenable.merge([
+                        progress,
+                        downloadService.watchProgressChanges,
+                      ]),
                       builder: (_, _) {
-                        final progress = GStorage.watchProgress.get(
-                          cid.toString(),
+                        final progress = downloadService.watchProgressFor(
+                          entry,
                         );
                         if (progress != null) {
+                          final completed =
+                              progress == DownloadWatchProgress.completed;
                           return Positioned(
                             left: 0,
                             right: 0,
@@ -289,7 +294,7 @@ class DetailItem extends StatelessWidget {
                                   padding: const .only(right: 6, bottom: 3),
                                   child: PBadge(
                                     isStack: false,
-                                    text: progress >= entry.totalTimeMilli - 400
+                                    text: completed
                                         ? '已看完'
                                         : '${DurationUtils.formatDuration(
                                                 progress ~/ 1000,
@@ -300,12 +305,16 @@ class DetailItem extends StatelessWidget {
                                     type: .gray,
                                   ),
                                 ),
-                                VideoProgressIndicator(
-                                  color: theme.colorScheme.primary,
-                                  backgroundColor:
-                                      theme.colorScheme.secondaryContainer,
-                                  progress: progress / entry.totalTimeMilli,
-                                ),
+                                if (completed || entry.totalTimeMilli > 0)
+                                  VideoProgressIndicator(
+                                    color: theme.colorScheme.primary,
+                                    backgroundColor:
+                                        theme.colorScheme.secondaryContainer,
+                                    progress: completed
+                                        ? 1
+                                        : (progress / entry.totalTimeMilli)
+                                              .clamp(0.0, 1.0),
+                                  ),
                               ],
                             ),
                           );

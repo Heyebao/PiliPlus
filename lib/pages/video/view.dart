@@ -194,6 +194,7 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
         ctr.showDanmaku = true;
       }
     } else if (state == .paused) {
+      ctr.saveDownloadPlayback();
       introController.cancelTimer();
       ctr.showDanmaku = false;
     }
@@ -389,6 +390,7 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
       ..playerStatus = plPlayerController?.playerStatus
       ..brightness = plPlayerController?.brightness.value;
     if (plPlayerController != null) {
+      plPlayerController!.saveDownloadPlayback();
       videoDetailController.makeHeartBeat();
       plPlayerController!
         ..removeStatusLister(playerListener)

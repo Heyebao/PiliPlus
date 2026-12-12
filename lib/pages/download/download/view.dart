@@ -16,7 +16,6 @@ import 'package:PiliPlus/pages/download/search/view.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
 import 'package:PiliPlus/utils/grid.dart';
-import 'package:PiliPlus/utils/storage.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
@@ -178,6 +177,11 @@ class _DownloadPageState extends State<DownloadPage>
               title: const Text('离线缓存'),
               actions: [
                 IconButton(
+                  tooltip: '同步观看进度',
+                  onPressed: _controller.syncWatchProgress,
+                  icon: const Icon(Icons.sync),
+                ),
+                IconButton(
                   tooltip: '搜索',
                   onPressed: () async {
                     await downloadService.waitForInitialization;
@@ -291,9 +295,6 @@ class _DownloadPageState extends State<DownloadPage>
                                   downloadService.deleteDownload(
                                     entry: entry,
                                     removeList: true,
-                                  );
-                                  GStorage.watchProgress.delete(
-                                    entry.cid.toString(),
                                   );
                                 },
                                 checked: season.checked,

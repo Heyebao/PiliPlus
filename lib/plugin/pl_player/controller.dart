@@ -1,4 +1,4 @@
-import 'dart:async' show StreamSubscription, Timer;
+import 'dart:async' show StreamSubscription, Timer, unawaited;
 import 'dart:convert' show ascii, utf8;
 import 'dart:io' show Platform;
 import 'dart:math' show max, min;
@@ -15,6 +15,7 @@ import 'package:PiliPlus/models/common/super_resolution_type.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/user/danmaku_rule.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
+import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
 import 'package:PiliPlus/models_new/video/video_shot/data.dart';
 import 'package:PiliPlus/pages/danmaku/danmaku_model.dart';
 import 'package:PiliPlus/pages/sponsor_block/block_mixin.dart';
@@ -29,8 +30,10 @@ import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
+import 'package:PiliPlus/services/download/download_service.dart';
 import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/accounts.dart';
+import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/utils/android/android_helper.dart';
 import 'package:PiliPlus/utils/android/bindings.g.dart';
 import 'package:PiliPlus/utils/asset_utils.dart';
@@ -73,9 +76,33 @@ import 'package:window_manager/window_manager.dart';
 typedef PlayCallback = Future<void>? Function();
 typedef PlayOwner = ({String tag, Type? type});
 
+class _DownloadPlayback {
+  _DownloadPlayback(
+    this.service,
+    this.account,
+    int cid,
+    int aid, {
+    int? epid,
+  }) : entry = service.findWatchProgressEntry(cid, aid, epid: epid).onError((
+         error,
+         _,
+       ) {
+         if (kDebugMode) debugPrint('读取离线缓存失败 $error');
+         return null;
+       });
+
+  final DownloadService service;
+  final Account account;
+  final Future<BiliDownloadEntryInfo?> entry;
+  bool hasPlayed = false;
+  Duration position = Duration.zero;
+}
+
 class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   Player? _videoPlayerController;
   VideoController? _videoController;
+  _DownloadPlayback? _downloadPlayback;
+  int _sourceVersion = 0;
 
   static PlPlayerController? _instance;
 
@@ -724,6 +751,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     bool autoFullScreenFlag = false,
     int? rotate,
   }) async {
+    final sourceVersion = ++_sourceVersion;
+    _saveDownloadPlayback();
+    _downloadPlayback = null;
+    final watchAccount = Accounts.history;
     try {
       _processing = true;
       this.isLive = isLive;
@@ -770,6 +801,21 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       position.value = buffered.value = seekTo?.inSeconds ?? 0;
 
       dataStatus.value = .loaded;
+
+      if (sourceVersion == _sourceVersion &&
+          !isLive &&
+          cid != null &&
+          cid > 0 &&
+          aid != null &&
+          Get.isRegistered<DownloadService>()) {
+        _downloadPlayback = _DownloadPlayback(
+          Get.find<DownloadService>(),
+          watchAccount,
+          cid,
+          aid,
+          epid: epid,
+        );
+      }
 
       if (autoFullScreenFlag && autoEnterFullScreen) {
         triggerFullScreen(status: true);
@@ -1031,6 +1077,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       /// playing
       stream.playing.listen((bool playing) {
         if (playing) {
+          _downloadPlayback?.hasPlayed = true;
           playerStatus = .playing;
           _stopWakeLockTimer();
           _updatePlaybackState();
@@ -1044,6 +1091,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             }
           }
         } else {
+          _saveDownloadPlayback();
           playerStatus = .paused;
           _startWakeLockTimer();
           _disableAutoEnterPip();
@@ -1063,6 +1111,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       ///completed
       stream.completed.listen((bool completed) {
         if (completed) {
+          _saveDownloadPlayback(completed: true);
           playerStatus = .completed;
           _startWakeLockTimer();
 
@@ -1076,6 +1125,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
       /// position
       stream.position.listen((Duration position) {
+        if (_downloadPlayback case final playback?
+            when playback.hasPlayed && position > Duration.zero) {
+          playback.position = position;
+        }
         final posInSeconds = position.inSeconds;
 
         if (posInSeconds != this.position.value) {
@@ -1170,6 +1223,54 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         }
       }),
     ];
+  }
+
+  void saveDownloadPlayback() => _saveDownloadPlayback();
+
+  void _saveDownloadPlayback({bool completed = false}) {
+    final playback = _downloadPlayback;
+    if (playback == null ||
+        !playback.hasPlayed ||
+        (!completed && playback.position == Duration.zero)) {
+      return;
+    }
+    final position = completed
+        ? Duration(
+            milliseconds: max(
+              playback.position.inMilliseconds,
+              positionInMilliseconds,
+            ),
+          )
+        : playback.position;
+    unawaited(
+      _persistDownloadPlayback(
+        playback,
+        position,
+        durationInMilliseconds,
+        completed,
+      ),
+    );
+  }
+
+  Future<void> _persistDownloadPlayback(
+    _DownloadPlayback playback,
+    Duration position,
+    int duration,
+    bool completed,
+  ) async {
+    try {
+      if (await playback.entry case final entry?) {
+        await playback.service.saveWatchProgress(
+          entry,
+          playback.account,
+          position: position,
+          reportedDuration: duration,
+          completed: completed,
+        );
+      }
+    } catch (error) {
+      if (kDebugMode) debugPrint('保存离线观看进度失败 $error');
+    }
   }
 
   /// 移除事件监听
@@ -1645,6 +1746,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     // 每次减1，最后销毁
     resetScreenRotation();
     cancelLongPressTimer();
+    _sourceVersion++;
+    _saveDownloadPlayback();
+    _downloadPlayback = null;
     if (!_isCloseAll && _playerCount > 1) {
       _playerCount -= 1;
       _heartDuration = 0;

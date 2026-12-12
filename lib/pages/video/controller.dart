@@ -52,6 +52,7 @@ import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/models/heart_beat_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
+import 'package:PiliPlus/services/download/watch_progress.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/connectivity_utils.dart';
 import 'package:PiliPlus/utils/extension/nested_scroll_ext.dart';
@@ -334,15 +335,6 @@ class VideoDetailController extends GetxController
 
   final isLoginVideo = Accounts.get(AccountType.video).isLogin;
 
-  late final watchProgress = GStorage.watchProgress;
-  void cacheLocalProgress() {
-    if (plPlayerController.playerStatus.isCompleted) {
-      watchProgress.put(cid.value.toString(), entry.totalTimeMilli);
-    } else if (playedTime case final playedTime?) {
-      watchProgress.put(cid.value.toString(), playedTime.inMilliseconds);
-    }
-  }
-
   void _initLocalSkipIfNeeded() {
     if (plPlayerController.enableBlock) {
       resetBlock();
@@ -384,15 +376,10 @@ class VideoDetailController extends GetxController
       width: entry.ep?.width ?? entry.pageData?.width ?? 1,
       height: entry.ep?.height ?? entry.pageData?.height ?? 1,
     );
-    if (watchProgress.get(cid.value.toString()) case final int progress?) {
-      if (progress >= entry.totalTimeMilli - 400) {
-        defaultST = Duration.zero;
-      } else {
-        defaultST = Duration(milliseconds: progress);
-      }
-    } else {
-      defaultST = Duration.zero;
-    }
+    final progress = Get.find<DownloadService>().watchProgressFor(entry);
+    defaultST = progress == null || progress == DownloadWatchProgress.completed
+        ? Duration.zero
+        : Duration(milliseconds: progress);
     data = PlayUrlModel(timeLength: entry.totalTimeMilli);
     _setVideoHeight();
   }
@@ -1292,9 +1279,6 @@ class VideoDetailController extends GetxController
   @override
   void onClose() {
     cid.close();
-    if (isFileSource) {
-      cacheLocalProgress();
-    }
     introScrollCtr?.dispose();
     introScrollCtr = null;
     tabCtr.dispose();
@@ -1308,10 +1292,6 @@ class VideoDetailController extends GetxController
   }
 
   void onReset({bool isStein = false}) {
-    if (isFileSource) {
-      cacheLocalProgress();
-    }
-
     playedTime = null;
     defaultST = null;
     videoUrl = null;

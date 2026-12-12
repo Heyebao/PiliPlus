@@ -5,7 +5,6 @@ import 'package:PiliPlus/pages/common/multi_select/base.dart'
     show BaseMultiSelectMixin;
 import 'package:PiliPlus/pages/common/search/common_search_controller.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
-import 'package:PiliPlus/utils/storage.dart';
 import 'package:flutter/widgets.dart' show Text;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
@@ -47,7 +46,6 @@ class DownloadSearchController
       entry: entry,
       removeList: true,
     );
-    GStorage.watchProgress.delete(entry.cid.toString());
   }
 
   @override
@@ -59,7 +57,6 @@ class DownloadSearchController
         SmartDialog.showLoading();
         final allChecked = this.allChecked.toSet();
         for (final entry in allChecked) {
-          await GStorage.watchProgress.delete(entry.cid.toString());
           await _downloadService.deleteDownload(
             entry: entry,
             removeList: true,

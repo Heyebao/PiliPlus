@@ -10,7 +10,6 @@ import 'package:PiliPlus/pages/common/multi_select/base.dart';
 import 'package:PiliPlus/pages/download/page/view.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
-import 'package:PiliPlus/utils/storage.dart';
 import 'package:get/get_core/src/get_main.dart';
 import 'package:get/get_navigation/src/extension_navigation.dart';
 import 'package:material_ui/material_ui.dart';
@@ -63,10 +62,7 @@ class SeasonInfoItem extends StatelessWidget {
                       title: const Text('确定删除？'),
                       onConfirm: () async {
                         for (final pageInfo in season.pages) {
-                          await GStorage.watchProgress.deleteAll(
-                            pageInfo.entries.map((e) => e.cid.toString()),
-                          );
-                          downloadService.deletePage(
+                          await downloadService.deletePage(
                             pageDirPath: pageInfo.dirPath,
                           );
                         }

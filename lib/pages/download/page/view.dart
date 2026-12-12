@@ -16,7 +16,6 @@ import 'package:PiliPlus/pages/download/download_action_mixin.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
 import 'package:PiliPlus/utils/grid.dart';
-import 'package:PiliPlus/utils/storage.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
@@ -193,9 +192,6 @@ class _DownloadPagePageState extends State<DownloadPagePage>
                                 entry: entry,
                                 removeList: true,
                               );
-                              GStorage.watchProgress.delete(
-                                entry.cid.toString(),
-                              );
                             },
                             checked: page.checked,
                             onSelect: (_) => onSelect(page),
@@ -236,11 +232,7 @@ class _DownloadPagePageState extends State<DownloadPagePage>
       title: const Text('确定删除选中视频？'),
       onConfirm: () async {
         SmartDialog.showLoading();
-        final watchProgress = GStorage.watchProgress;
         for (final page in allChecked) {
-          await watchProgress.deleteAll(
-            page.entries.map((e) => e.cid.toString()),
-          );
           await downloadService.deletePage(
             pageDirPath: page.dirPath,
             refresh: false,

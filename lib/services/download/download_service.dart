@@ -1,16 +1,21 @@
 import 'dart:async';
 import 'dart:convert' show jsonDecode, jsonEncode;
 import 'dart:io' show Directory, File;
+import 'dart:math' show max;
 
 import 'package:PiliPlus/grpc/dm.dart';
 import 'package:PiliPlus/http/download.dart';
 import 'package:PiliPlus/http/init.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/sponsor_block.dart';
+import 'package:PiliPlus/http/user.dart';
 import 'package:PiliPlus/http/video.dart';
 import 'package:PiliPlus/models/common/video/base_quality.dart';
+import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
 import 'package:PiliPlus/models_new/download/bili_download_media_file_info.dart';
+import 'package:PiliPlus/models_new/history/data.dart';
+import 'package:PiliPlus/models_new/history/history.dart';
 import 'package:PiliPlus/models_new/pgc/pgc_info_model/episode.dart' as pgc;
 import 'package:PiliPlus/models_new/pgc/pgc_info_model/result.dart';
 import 'package:PiliPlus/models_new/video/video_detail/data.dart';
@@ -18,7 +23,9 @@ import 'package:PiliPlus/models_new/video/video_detail/episode.dart' as ugc;
 import 'package:PiliPlus/models_new/video/video_detail/page.dart';
 import 'package:PiliPlus/models_new/video/video_play_info/subtitle.dart';
 import 'package:PiliPlus/services/download/download_manager.dart';
+import 'package:PiliPlus/services/download/watch_progress.dart';
 import 'package:PiliPlus/utils/accounts.dart';
+import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/utils/cache_manager.dart';
 import 'package:PiliPlus/utils/danmaku_utils.dart';
 import 'package:PiliPlus/utils/extension/file_ext.dart';
@@ -29,14 +36,24 @@ import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/subtitle_utils.dart';
+import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart'
-    show kDebugMode, debugPrint, VoidCallback;
+    show kDebugMode, debugPrint, Listenable, ValueNotifier, VoidCallback;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:path/path.dart' as path;
 import 'package:synchronized/synchronized.dart';
 
 // ref https://github.com/10miaomiao/bilimiao2/blob/master/bilimiao-download/src/main/java/cn/a10miaomiao/bilimiao/download/DownloadService.kt
+
+typedef WatchProgressSyncResult = ({
+  int total,
+  int updated,
+  int completed,
+  int retained,
+  int unmatched,
+  bool limited,
+});
 
 class DownloadService extends GetxService {
   static const _entryFile = 'entry.json';
@@ -64,6 +81,211 @@ class DownloadService extends GetxService {
   DownloadManager? _audioDownloadManager;
 
   late Future<void> waitForInitialization;
+  late final _watchProgress = DownloadWatchProgress(GStorage.watchProgress);
+  final _watchProgressRevision = ValueNotifier(0);
+  late final List<StreamSubscription> _watchProgressSubscriptions;
+
+  Listenable get watchProgressChanges => _watchProgressRevision;
+
+  int? watchProgressFor(BiliDownloadEntryInfo entry) {
+    final account = Accounts.history;
+    return _watchProgress.read(
+      entry.cid,
+      entry.totalTimeMilli,
+      mid: account is LoginAccount ? account.mid : null,
+    );
+  }
+
+  Future<BiliDownloadEntryInfo?> findWatchProgressEntry(
+    int cid,
+    int aid, {
+    int? epid,
+  }) async {
+    await waitForInitialization;
+    return downloadList.firstWhereOrNull(
+      (e) =>
+          e.cid == cid &&
+          e.avid == aid &&
+          (epid == null || e.ep == null || e.ep!.episodeId == epid),
+    );
+  }
+
+  Future<void> saveWatchProgress(
+    BiliDownloadEntryInfo entry,
+    Account account, {
+    required Duration position,
+    required int reportedDuration,
+    required bool completed,
+  }) async {
+    if (!identical(account, Accounts.history) ||
+        !downloadList.any((item) => identical(item, entry))) {
+      return;
+    }
+    final mid = account is LoginAccount ? account.mid : null;
+    final previous = _watchProgress.read(
+      entry.cid,
+      entry.totalTimeMilli,
+      mid: mid,
+    );
+    final duration = max(entry.totalTimeMilli, reportedDuration);
+    final milliseconds = position.inMilliseconds;
+    final candidate =
+        completed && DownloadWatchProgress.reachedEnd(milliseconds, duration)
+        ? DownloadWatchProgress.completed
+        : DownloadWatchProgress.position(milliseconds, duration);
+    final next = DownloadWatchProgress.farther(previous, candidate);
+    if (next == null || next == previous) return;
+    await GStorage.watchProgress.put(
+      DownloadWatchProgress.key(entry.cid, mid),
+      next,
+    );
+  }
+
+  Future<WatchProgressSyncResult> syncWatchProgress(
+    LoginAccount account,
+  ) async {
+    await waitForInitialization;
+    final entries = downloadList.toList();
+    final videos = {
+      for (final e in entries)
+        if (e.ep == null) e.cid: e,
+    };
+    final episodes = {
+      for (final e in entries)
+        if (e.ep case final ep?)
+          (ep.from == VideoType.pugv.name ? 'cheese' : 'pgc', ep.episodeId): e,
+    };
+    final matches = Map<BiliDownloadEntryInfo, int?>.identity();
+    const pageSize = 30;
+    const maxPages = 40;
+    var reachedEnd = false;
+    HistoryCursor cursor = (max: 0, viewAt: 0, business: null);
+    final seenCursors = {cursor};
+
+    for (var i = 0; i < maxPages && matches.length < entries.length; i++) {
+      _checkWatchProgressAccount(account);
+      final page = await UserHttp.historyList(
+        type: 'all',
+        max: cursor.max,
+        viewAt: cursor.viewAt,
+        business: cursor.business,
+        account: account,
+        ps: pageSize,
+      );
+      _checkWatchProgressAccount(account);
+      if (!page.isSuccess) {
+        final msg = page is Error ? page.errMsg : null;
+        throw StateError(
+          msg != null && msg.isNotEmpty ? '读取云端观看历史失败：$msg' : '读取云端观看历史失败',
+        );
+      }
+      final data = page.data;
+      final history = data.list;
+      if (history == null || history.isEmpty) {
+        reachedEnd = true;
+        break;
+      }
+      for (final item in history) {
+        final id = item.history;
+        final entry = switch (id.business) {
+          'archive' => videos[id.cid],
+          'pgc' || 'cheese' => episodes[(id.business, id.epid)],
+          _ => null,
+        };
+        if (entry == null || !_matchesWatchHistory(entry, id)) continue;
+        final seconds = item.progress;
+        if (seconds == null || seconds < -1) continue;
+        matches.putIfAbsent(entry, () {
+          return seconds == -1
+              ? DownloadWatchProgress.completed
+              : DownloadWatchProgress.position(
+                  seconds * Duration.millisecondsPerSecond,
+                  entry.totalTimeMilli,
+                );
+        });
+      }
+      final last = history.last;
+      final lastBusiness = last.history.business;
+      final next =
+          data.cursor ??
+          (
+            max: last.history.oid ?? 0,
+            viewAt: last.viewAt ?? 0,
+            business: lastBusiness != null && lastBusiness.isNotEmpty
+                ? lastBusiness
+                : null,
+          );
+      if (next.max <= 0 || next.viewAt <= 0) {
+        reachedEnd =
+            data.cursor != null &&
+            data.cursor!.max == 0 &&
+            data.cursor!.viewAt == 0;
+        break;
+      }
+      if ((cursor.viewAt != 0 && next.viewAt > cursor.viewAt) ||
+          !seenCursors.add(next)) {
+        break;
+      }
+      cursor = next;
+    }
+
+    _checkWatchProgressAccount(account);
+    final currentEntries = Set<BiliDownloadEntryInfo>.identity()
+      ..addAll(downloadList);
+    final updates = <String, int>{};
+    var total = 0, completed = 0, retained = 0, unmatched = 0;
+    final mid = account.mid;
+    for (final entry in entries) {
+      if (!currentEntries.contains(entry)) continue;
+      total++;
+      if (!matches.containsKey(entry)) {
+        unmatched++;
+        continue;
+      }
+      final cloud = matches[entry];
+      final local = _watchProgress.read(
+        entry.cid,
+        entry.totalTimeMilli,
+        mid: mid,
+      );
+      final next = DownloadWatchProgress.farther(local, cloud);
+      if (next != null && next != local) {
+        updates[DownloadWatchProgress.key(entry.cid, mid)] = next;
+        if (next == DownloadWatchProgress.completed) completed++;
+      } else if (local != cloud && local != null) {
+        retained++;
+      }
+    }
+    if (updates.isNotEmpty) {
+      await GStorage.watchProgress.putAll(updates);
+    }
+    return (
+      total: total,
+      updated: updates.length - completed,
+      completed: completed,
+      retained: retained,
+      unmatched: unmatched,
+      limited: !reachedEnd && unmatched > 0,
+    );
+  }
+
+  static void _checkWatchProgressAccount(LoginAccount account) {
+    if (!identical(account, Accounts.history)) {
+      throw StateError('观看历史账号已切换，请重新同步');
+    }
+  }
+
+  static bool _matchesWatchHistory(BiliDownloadEntryInfo entry, History item) {
+    if (item.cid case final cid? when cid != entry.cid) return false;
+    if (entry.ep != null) return true;
+    if (item.oid case final aid? when aid > 0 && aid != entry.avid) {
+      return false;
+    }
+    if (item.bvid case final bvid? when bvid.isNotEmpty && bvid != entry.bvid) {
+      return false;
+    }
+    return true;
+  }
 
   var cachePlayInfo = Pref.cachePlayInfo;
   void toggleCachePlayInfo() {
@@ -74,7 +296,22 @@ class DownloadService extends GetxService {
   @override
   void onInit() {
     super.onInit();
+    _watchProgressSubscriptions = [
+      GStorage.watchProgress.watch().listen(_notifyWatchProgress),
+      Accounts.account.watch().listen(_notifyWatchProgress),
+    ];
     initDownloadList();
+  }
+
+  void _notifyWatchProgress(Object? _) => _watchProgressRevision.value++;
+
+  @override
+  void onClose() {
+    for (final subscription in _watchProgressSubscriptions) {
+      unawaited(subscription.cancel());
+    }
+    _watchProgressRevision.dispose();
+    super.onClose();
   }
 
   void initDownloadList() {
@@ -783,7 +1020,10 @@ class DownloadService extends GetxService {
     bool downloadNext = true,
   }) async {
     if (removeList) {
-      downloadList.remove(entry);
+      final index = downloadList.indexWhere((item) => identical(item, entry));
+      if (index == -1) return;
+      downloadList.removeAt(index);
+      await _watchProgress.delete([entry.cid]);
     }
     if (removeQueue) {
       waitDownloadQueue.remove(entry);
@@ -814,8 +1054,14 @@ class DownloadService extends GetxService {
     required String pageDirPath,
     bool refresh = true,
   }) async {
+    final cids = <int>[];
+    downloadList.removeWhere((e) {
+      if (e.pageDirPath != pageDirPath) return false;
+      cids.add(e.cid);
+      return true;
+    });
+    await _watchProgress.delete(cids);
     await Directory(pageDirPath).tryDel(recursive: true);
-    downloadList.removeWhere((e) => e.pageDirPath == pageDirPath);
     if (refresh) {
       flagNotifier.refresh();
     }
