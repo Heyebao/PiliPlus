@@ -43,6 +43,23 @@ jobs:
           else
             echo "::warning::One-off preview signature. Configure signing secrets before distributing updates."
           fi
+      - name: Prefer Google's Maven Central mirror on the hosted runner
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/central.gradle <<'EOF'
+          def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          beforeSettings { s ->
+              s.pluginManagement.repositories.maven { url = mirror }
+              s.pluginManagement.repositories.google()
+              s.pluginManagement.repositories.gradlePluginPortal()
+          }
+          beforeProject { p ->
+              p.buildscript.repositories.maven { url = p.uri(mirror) }
+              p.repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                  if (repo.url?.host == 'repo.maven.apache.org') repo.url = p.uri(mirror)
+              }
+          }
+          EOF
       - name: Build independent ARM64 package
         run: |
           flutter build apk --release --target-platform android-arm64 --android-project-arg dev=1 --build-name="2.2.1-preview.$GITHUB_RUN_NUMBER" --build-number="$((6000+GITHUB_RUN_NUMBER))" --no-pub
