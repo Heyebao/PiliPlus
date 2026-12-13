@@ -9,6 +9,7 @@ import 'package:PiliPlus/grpc/bilibili/main/community/reply/v1.pb.dart'
     show ReplyInfo;
 import 'package:PiliPlus/pages/my_reply/view.dart';
 import 'package:PiliPlus/pages/search/controller.dart';
+import 'package:PiliPlus/services/download/watch_progress_backup.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/device_utils.dart';
 import 'package:PiliPlus/utils/font_utils.dart';
@@ -37,6 +38,7 @@ abstract final class ConfigArchive {
   static const String blacklistFileName = 'blacklist.json';
   static const String replyFileName = 'reply.json';
   static const String searchFileName = 'search.json';
+  static const String watchProgressFileName = 'watch_progress.json';
   static const String fontFileName = FontUtils.kFontName;
 
   static const String _type = 'data_archive';
@@ -74,6 +76,12 @@ abstract final class ConfigArchive {
 
     zip
       ..add(ArchiveFile.string(searchFileName, _exportSearch()))
+      ..add(
+        ArchiveFile.string(
+          watchProgressFileName,
+          WatchProgressBackup.encodeBox(GStorage.watchProgress),
+        ),
+      )
       ..add(ArchiveFile.string(metaFileName, _buildMeta()))
       ..endEncode();
     return;
@@ -139,6 +147,7 @@ abstract final class ConfigArchive {
     await apply(blacklistFileName, _importBlacklist);
     await apply(replyFileName, _importReply);
     await apply(searchFileName, _importSearch);
+    await apply(watchProgressFileName, _importWatchProgress);
 
     if (archive.find(fontFileName) case final file?) {
       totalBytes += file.size;
@@ -235,6 +244,7 @@ abstract final class ConfigArchive {
       blacklistFileName,
       if (GStorage.reply != null) replyFileName,
       searchFileName,
+      watchProgressFileName,
       if (FontUtils.fontFile.existsSync()) fontFileName,
     ],
   });
@@ -269,6 +279,11 @@ abstract final class ConfigArchive {
     if (Get.isRegistered<BaseSearchController>()) {
       Get.find<BaseSearchController>().historyList.assignAll(history);
     }
+  }
+
+  static Future<void> _importWatchProgress(Map<String, dynamic> data) async {
+    final incoming = WatchProgressBackup.parseJsonObject(data);
+    await WatchProgressBackup.mergeIntoBox(GStorage.watchProgress, incoming);
   }
 }
 

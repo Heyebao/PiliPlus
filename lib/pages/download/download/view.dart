@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:PiliPlus/common/widgets/appbar/appbar.dart';
+import 'package:PiliPlus/common/widgets/dialog/export_import.dart';
 import 'package:PiliPlus/common/widgets/flutter/pop_scope.dart';
 import 'package:PiliPlus/common/widgets/loading_widget/http_error.dart';
 import 'package:PiliPlus/common/widgets/scaffold/simple_scaffold.dart';
@@ -13,6 +14,7 @@ import 'package:PiliPlus/pages/download/download/widgets/page.dart';
 import 'package:PiliPlus/pages/download/download/widgets/season.dart';
 import 'package:PiliPlus/pages/download/download_action_mixin.dart';
 import 'package:PiliPlus/pages/download/search/view.dart';
+import 'package:PiliPlus/pages/webdav/webdav.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
 import 'package:PiliPlus/utils/grid.dart';
@@ -200,6 +202,40 @@ class _DownloadPageState extends State<DownloadPage>
                     }
                   },
                   icon: const Icon(Icons.edit_note),
+                ),
+                PopupMenuButton<String>(
+                  tooltip: '观看进度备份',
+                  icon: const Icon(Icons.more_vert),
+                  onSelected: (value) {
+                    switch (value) {
+                      case 'json':
+                        showImportExportDialog<Map<String, dynamic>>(
+                          context,
+                          title: '观看进度',
+                          onExport: _controller.exportWatchProgressJson,
+                          onImport: _controller.importWatchProgressJson,
+                          localFileName: () => 'watch_progress',
+                        );
+                      case 'webdav_backup':
+                        WebDav().backupWatchProgress();
+                      case 'webdav_restore':
+                        WebDav().restoreWatchProgress();
+                    }
+                  },
+                  itemBuilder: (context) => const [
+                    PopupMenuItem(
+                      value: 'json',
+                      child: Text('导入/导出观看进度 (JSON)'),
+                    ),
+                    PopupMenuItem(
+                      value: 'webdav_backup',
+                      child: Text('WebDAV 备份观看进度'),
+                    ),
+                    PopupMenuItem(
+                      value: 'webdav_restore',
+                      child: Text('WebDAV 恢复观看进度'),
+                    ),
+                  ],
                 ),
                 const SizedBox(width: 6),
               ],

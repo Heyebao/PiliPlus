@@ -1,16 +1,18 @@
 import 'dart:async';
 
 import 'package:PiliPlus/common/widgets/dialog/dialog.dart';
+import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
 import 'package:PiliPlus/models_new/download/download_info.dart';
 import 'package:PiliPlus/pages/common/multi_select/base.dart'
     show BaseMultiSelectMixin;
 import 'package:PiliPlus/services/download/download_service.dart';
+import 'package:PiliPlus/services/download/watch_progress_backup.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/accounts/account.dart';
+import 'package:PiliPlus/utils/storage.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
-import 'package:material_ui/material_ui.dart' show Text;
 import 'package:material_ui/material_ui.dart' as ui;
 
 class DownloadController extends GetxController
@@ -19,6 +21,16 @@ class DownloadController extends GetxController
   final seasons = RxList<DownloadSeasonInfo>();
   final flag = RxInt(0);
   bool _syncingWatchProgress = false;
+
+  String exportWatchProgressJson() =>
+      WatchProgressBackup.encodeBox(GStorage.watchProgress);
+
+  Future<WatchProgressMergeResult> importWatchProgressJson(
+    Map<String, dynamic> raw,
+  ) async {
+    final incoming = WatchProgressBackup.parseJsonObject(raw);
+    return WatchProgressBackup.mergeIntoBox(GStorage.watchProgress, incoming);
+  }
 
   Future<void> syncWatchProgress() async {
     if (_syncingWatchProgress) return;
@@ -31,10 +43,10 @@ class DownloadController extends GetxController
     _syncingWatchProgress = true;
     SmartDialog.showLoading(msg: '正在同步观看进度');
     String message;
-    List<String> details = const [];
+    List<UnmatchedWatchEntry> unmatchedEntries = const [];
     try {
       final result = await _downloadService.syncWatchProgress(account);
-      details = result.details;
+      unmatchedEntries = result.unmatchedEntries;
       final unchanged =
           result.total -
           result.updated -
@@ -58,27 +70,140 @@ class DownloadController extends GetxController
     }
     final context = Get.context;
     if (context == null || !context.mounted || isClosed) return;
-    if (details.isEmpty) {
+    if (unmatchedEntries.isEmpty) {
       SmartDialog.showToast(message);
       return;
     }
+
+    var statusNotes = <int, String>{};
+    final recoveredEntries = Set<BiliDownloadEntryInfo>.identity();
+    String? extraBanner;
+    var busy = false;
+
+    String buildDetailsText() {
+      final sb = StringBuffer(message);
+      if (extraBanner != null && extraBanner!.isNotEmpty) {
+        sb
+          ..writeln()
+          ..writeln()
+          ..write(extraBanner);
+      }
+      sb
+        ..writeln()
+        ..writeln()
+        ..writeln('未匹配详情');
+      for (final item in unmatchedEntries) {
+        sb
+          ..writeln()
+          ..writeln(item.title)
+          ..write('CID ${item.entry.cid} · ${item.reason}');
+        if (item.reportHint != null) {
+          sb
+            ..writeln()
+            ..write(item.reportHint);
+        }
+        if (recoveredEntries.contains(item.entry)) {
+          sb
+            ..writeln()
+            ..write('补查结果：已通过历史搜索命中并合并');
+        } else if (statusNotes[item.entry.avid] case final note?) {
+          sb
+            ..writeln()
+            ..write('稿件状态：$note');
+        }
+        sb.writeln();
+      }
+      return sb.toString().trimRight();
+    }
+
     await SmartDialog.show(
-      builder: (ctx) => ui.AlertDialog(
-        title: const ui.Text('观看进度同步结果'),
-        content: ui.SizedBox(
-          width: 420,
-          child: ui.SingleChildScrollView(
-            child: ui.Text(
-              '$message\n\n未匹配详情\n\n${details.join("\n\n")}',
+      builder: (ctx) => ui.StatefulBuilder(
+        builder: (ctx, setState) {
+          final remainingEntries = unmatchedEntries
+              .where((item) => !recoveredEntries.contains(item.entry))
+              .map((item) => item.entry)
+              .toList();
+          final hasArchiveRemaining = remainingEntries.any(
+            (e) => e.ep == null && e.avid > 0,
+          );
+
+          return ui.AlertDialog(
+            title: const ui.Text('观看进度同步结果'),
+            content: ui.SizedBox(
+              width: 420,
+              child: ui.SingleChildScrollView(
+                child: ui.Text(buildDetailsText()),
+              ),
             ),
-          ),
-        ),
-        actions: [
-          ui.TextButton(
-            onPressed: SmartDialog.dismiss,
-            child: const ui.Text('关闭'),
-          ),
-        ],
+            actions: [
+              if (hasArchiveRemaining)
+                ui.TextButton(
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          setState(() {
+                            busy = true;
+                            extraBanner = '正在按投稿去重检查未匹配稿件状态…';
+                          });
+                          try {
+                            final notes = await _downloadService
+                                .diagnoseArchiveStatuses(
+                                  remainingEntries,
+                                  account: account,
+                                );
+                            setState(() {
+                              statusNotes = {...statusNotes, ...notes};
+                              extraBanner = '已检查 ${notes.length} 个投稿的当前状态';
+                            });
+                          } catch (_) {
+                            setState(() {
+                              extraBanner = '检查稿件状态失败，请稍后重试';
+                            });
+                          } finally {
+                            setState(() => busy = false);
+                          }
+                        },
+                  child: const ui.Text('检查稿件状态'),
+                ),
+              if (remainingEntries.isNotEmpty)
+                ui.TextButton(
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          setState(() {
+                            busy = true;
+                            extraBanner = '正在按标题检索云端老历史…';
+                          });
+                          try {
+                            final res = await _downloadService
+                                .recoverUnmatchedFromHistorySearch(
+                                  account,
+                                  remainingEntries,
+                                );
+                            setState(() {
+                              recoveredEntries.addAll(res.recoveredEntries);
+                              extraBanner =
+                                  '历史搜索 ${res.searched} 次：命中 ${res.matched} 个，'
+                                  '更新进度 ${res.updated} 个，新增已看完 ${res.completed} 个，'
+                                  '保留本地 ${res.retained} 个';
+                            });
+                          } on StateError catch (error) {
+                            setState(() => extraBanner = error.message);
+                          } catch (_) {
+                            setState(() => extraBanner = '按标题补查老历史失败，请稍后重试');
+                          } finally {
+                            setState(() => busy = false);
+                          }
+                        },
+                  child: const ui.Text('补查老历史'),
+                ),
+              ui.TextButton(
+                onPressed: busy ? null : SmartDialog.dismiss,
+                child: const ui.Text('关闭'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -152,7 +277,7 @@ class DownloadController extends GetxController
   void onRemove() {
     showConfirmDialog(
       context: Get.context!,
-      title: const Text('确定删除选中视频？'),
+      title: const ui.Text('确定删除选中视频？'),
       onConfirm: () async {
         SmartDialog.showLoading();
         for (final season in allChecked) {

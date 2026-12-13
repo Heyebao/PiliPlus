@@ -13,4 +13,14 @@ abstract final class BuildConfig {
     'pili.hash',
     defaultValue: 'N/A',
   );
+
+  static const bool isDev = bool.fromEnvironment('pili.dev');
+  static const String repoUrl = String.fromEnvironment(
+    'pili.repo',
+    defaultValue: 'https://github.com/Heyebao/PiliPlus',
+  );
+  static const String releaseApiUrl = String.fromEnvironment(
+    'pili.release_api',
+    defaultValue: 'https://api.github.com/repos/Heyebao/PiliPlus/releases',
+  );
 }

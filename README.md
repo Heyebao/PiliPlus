@@ -8,7 +8,7 @@
     <h1>PiliPlus</h1>
 <div align="center">
 
-中文 | [English](README.en.md)
+中文 | [English](README.en.md) | [分支文档中心](docs/README.md)
 
 ![GitHub repo size](https://img.shields.io/github/repo-size/bggRGjQaUbCoE/PiliPlus) 
 ![GitHub Repo stars](https://img.shields.io/github/stars/bggRGjQaUbCoE/PiliPlus) 
@@ -23,6 +23,20 @@
 <img src="assets/screenshots/main_screen.png" width="96%" alt="home" />
 <br/>
 </div>
+
+## Heyebao 分支增强说明（离线观看进度与独立发布）
+
+本仓库（[`Heyebao/PiliPlus`](https://github.com/Heyebao/PiliPlus)）基于上游 [`bggRGjQaUbCoE/PiliPlus`](https://github.com/bggRGjQaUbCoE/PiliPlus) 维护，重点增强了**离线缓存观看进度管理、三层备份恢复与 Android 独立包名可覆盖更新**能力：
+
+- **三层观看进度管理**：本地 Hive 按账号与分 P（`account/<cid>/<mid>`）独立记忆 + B 站云端观看历史同步 + 独立 JSON / WebDAV / Zip 备份合并，解决多分 P 与下架/私密视频（`-404` / `62012`）无法靠云端历史完整恢复的问题。
+- **同步诊断与按需补查**：同步明细展示查询页数、停止原因、无痕/上报失败状态，并支持按需检查未匹配稿件状态及按标题精准补查超出 40 页的老历史。
+- **独立包名与 Obtainium 支持**：发布 `com.example.piliplus.dev`（`PiliPlus dev`）独立版，与上游原版完全共存、互不影响原版缓存；CI 强制固定签名与证书指纹校验，支持 Obtainium 长期直接覆盖更新。
+
+详细文档请查阅：
+- [文档中心总览](docs/README.md)
+- [离线观看进度与三层备份架构](docs/OFFLINE_WATCH_PROGRESS.md)
+- [Android 固定签名与 Obtainium 更新指南](docs/ANDROID_SIGNING_AND_OBTAINIUM.md)
+- [分支变更日志（Fork Changelog）](docs/CHANGELOG_FORK.md)
 
 
 <br/>

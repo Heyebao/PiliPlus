@@ -28,6 +28,7 @@ import 'package:PiliPlus/models_new/video/video_play_info/data.dart';
 import 'package:PiliPlus/models_new/video/video_relation/data.dart';
 import 'package:PiliPlus/models_new/video/video_shot/data.dart';
 import 'package:PiliPlus/utils/accounts.dart';
+import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/utils/app_sign.dart';
 import 'package:PiliPlus/utils/extension/string_ext.dart';
 import 'package:PiliPlus/utils/global_data.dart';
@@ -383,6 +384,44 @@ abstract final class VideoHttp {
       return Success(VideoDetailData.fromJson(res.data['data']));
     } else {
       return Error(res.data['message']);
+    }
+  }
+
+  /// Lightweight status probe against `/x/web-interface/wbi/view` used by
+  /// on-demand unmatched watch-progress diagnosis (e.g. distinguishing 62012
+  /// private uploads from -404 deleted uploads).
+  static Future<({int? code, String? message})> videoStatus({
+    int? aid,
+    String? bvid,
+    Account? account,
+  }) async {
+    try {
+      final params = <String, Object>{
+        if (bvid != null && bvid.isNotEmpty)
+          'bvid': bvid
+        else if (aid != null && aid > 0)
+          'aid': aid,
+      };
+      if (params.isEmpty) {
+        return (code: null, message: '缺少有效视频编号');
+      }
+      final res = await Request().get(
+        Api.videoIntro,
+        queryParameters: await WbiSign.makSign(params),
+        options: account == null
+            ? null
+            : Options(extra: {'account': account}),
+      );
+      final data = res.data;
+      if (data is Map) {
+        return (
+          code: data['code'] as int?,
+          message: data['message']?.toString(),
+        );
+      }
+      return (code: null, message: '返回格式异常');
+    } catch (_) {
+      return (code: null, message: '网络请求失败');
     }
   }
 
@@ -782,7 +821,11 @@ abstract final class VideoHttp {
     Object? subType,
     required VideoType videoType,
   }) async {
-    final key = (Accounts.heartbeat as Object, cid);
+    final account = Accounts.heartbeat;
+    if (!account.isLogin) {
+      return;
+    }
+    final key = (account as Object, cid);
     final token = Object();
     _reports.remove(key);
     _reports[key] = (token, null);
@@ -800,9 +843,12 @@ abstract final class VideoHttp {
           'type': videoType.type,
           'sub_type': ?subType,
           'played_time': progress,
-          'csrf': Accounts.heartbeat.csrf,
+          'csrf': account.csrf,
         },
-        options: Options(contentType: Headers.formUrlEncodedContentType),
+        options: Options(
+          contentType: Headers.formUrlEncodedContentType,
+          extra: {'account': account},
+        ),
       );
       if (response.data['code'] != 0) {
         error = '最近一次进度上报被拒绝（代码 ${response.data["code"]}）';

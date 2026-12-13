@@ -19,6 +19,8 @@ abstract final class Update {
   // 检查更新
   static Future<void> checkUpdate([bool isAuto = true]) async {
     if (kDebugMode) return;
+    // Independent dev builds are managed via Obtainium; avoid startup popups.
+    if (BuildConfig.isDev && isAuto) return;
     SmartDialog.dismiss();
     try {
       final res = await Request().get(

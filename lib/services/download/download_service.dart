@@ -15,7 +15,6 @@ import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
 import 'package:PiliPlus/models_new/download/bili_download_media_file_info.dart';
 import 'package:PiliPlus/services/download/history_scan.dart';
-import 'package:PiliPlus/models_new/history/history.dart';
 import 'package:PiliPlus/models_new/pgc/pgc_info_model/episode.dart' as pgc;
 import 'package:PiliPlus/models_new/pgc/pgc_info_model/result.dart';
 import 'package:PiliPlus/models_new/video/video_detail/data.dart';
@@ -46,6 +45,13 @@ import 'package:synchronized/synchronized.dart';
 
 // ref https://github.com/10miaomiao/bilimiao2/blob/master/bilimiao-download/src/main/java/cn/a10miaomiao/bilimiao/download/DownloadService.kt
 
+typedef UnmatchedWatchEntry = ({
+  BiliDownloadEntryInfo entry,
+  String title,
+  String reason,
+  String? reportHint,
+});
+
 typedef WatchProgressSyncResult = ({
   int total,
   int updated,
@@ -54,6 +60,16 @@ typedef WatchProgressSyncResult = ({
   int unmatched,
   String summary,
   List<String> details,
+  List<UnmatchedWatchEntry> unmatchedEntries,
+});
+
+typedef WatchProgressSearchRecoveryResult = ({
+  int searched,
+  int matched,
+  int updated,
+  int completed,
+  int retained,
+  Set<BiliDownloadEntryInfo> recoveredEntries,
 });
 
 class DownloadService extends GetxService {
@@ -142,157 +158,103 @@ class DownloadService extends GetxService {
     );
   }
 
+  static HistoryMatchTarget<BiliDownloadEntryInfo> _toHistoryTarget(
+    BiliDownloadEntryInfo entry,
+  ) {
+    final ep = entry.ep;
+    return (
+      entry: entry,
+      aid: entry.avid,
+      bvid: entry.bvid,
+      cid: entry.cid,
+      page: entry.pageData?.page,
+      totalTimeMilli: entry.totalTimeMilli,
+      episodeBusiness: ep == null
+          ? null
+          : (ep.from == VideoType.pugv.name ? 'cheese' : 'pgc'),
+      episodeId: ep?.episodeId,
+    );
+  }
+
+  static String _formatUnmatchedDetail(UnmatchedWatchEntry item) =>
+      '${item.title}\nCID ${item.entry.cid} · ${item.reason}'
+      '${item.reportHint == null ? "" : "\n${item.reportHint}"}';
+
+  static String? _reportHintForEntry(int cid) {
+    final heartbeatAccount = Accounts.heartbeat;
+    if (!heartbeatAccount.isLogin) {
+      return '当前处于无痕模式，离线播放未向云端上报进度';
+    }
+    if (Pref.historyPause) {
+      return '已暂停观看历史，离线播放未向云端上报进度';
+    }
+    return VideoHttp.reportFailure(heartbeatAccount, cid);
+  }
+
   Future<WatchProgressSyncResult> syncWatchProgress(
     LoginAccount account,
   ) async {
     await waitForInitialization;
     final entries = downloadList.toList();
-    final videos = entries.where((e) => e.ep == null).toList();
-    final byAid = groupBy(videos, (e) => e.avid);
-    final byBvid = groupBy(videos, (e) => e.bvid);
-    final byCid = groupBy(videos, (e) => e.cid);
-    final episodes = {
-      for (final e in entries)
-        if (e.ep case final ep?)
-          (ep.from == VideoType.pugv.name ? 'cheese' : 'pgc', ep.episodeId): e,
-    };
-    final matches = Map<BiliDownloadEntryInfo, int?>.identity();
-    final scan = HistoryScan();
-    final reasons = Map<BiliDownloadEntryInfo, String>.identity();
-    final byPage = Set<BiliDownloadEntryInfo>.identity();
-    var stop = ScanStop.limit;
+    final targets = entries.map(_toHistoryTarget).toList();
     const pageSize = 30;
-    for (var i = 0; i < 40; i++) {
-      if (matches.length == entries.length) {
-        stop = ScanStop.complete;
-        break;
-      }
-      final cursor = scan.cursor;
-      _checkWatchProgressAccount(account);
-      final page = await UserHttp.historyList(
-        type: 'all',
-        max: cursor.max,
-        viewAt: cursor.viewAt,
-        business: cursor.business,
-        account: account,
-        ps: pageSize,
-      );
-      _checkWatchProgressAccount(account);
-      if (!page.isSuccess) {
-        final msg = page is Error ? page.errMsg : null;
-        throw StateError(
-          msg != null && msg.isNotEmpty ? '读取云端观看历史失败：$msg' : '读取云端观看历史失败',
+
+    final scanResult = await scanWatchHistoryPages<BiliDownloadEntryInfo>(
+      targets: targets,
+      fetchPage: (cursor) async {
+        _checkWatchProgressAccount(account);
+        final page = await UserHttp.historyList(
+          type: 'all',
+          max: cursor.max,
+          viewAt: cursor.viewAt,
+          business: cursor.business,
+          account: account,
+          ps: pageSize,
         );
-      }
-      scan.pages++;
-      final data = page.data;
-      final history = data.list;
-      if (history == null || history.isEmpty) {
-        stop = history == null ? ScanStop.missing : ScanStop.end;
-        break;
-      }
-      scan.rows += history.length;
-      for (final item in history) {
-        final id = item.history;
-        BiliDownloadEntryInfo? entry;
-        var fallback = false;
-        if (id.business == 'archive') {
-          final candidates = <BiliDownloadEntryInfo>[];
-          final relevant = Set<BiliDownloadEntryInfo>.identity()
-            ..addAll(byAid[id.oid] ?? const <BiliDownloadEntryInfo>[])
-            ..addAll(byCid[id.cid] ?? const <BiliDownloadEntryInfo>[]);
-          if (id.bvid?.isNotEmpty == true) {
-            relevant.addAll(byBvid[id.bvid] ?? const <BiliDownloadEntryInfo>[]);
-          }
-          for (final e in relevant) {
-            final kind = matchPart(
-              aid: e.avid, bvid: e.bvid, cid: e.cid, page: e.pageData?.page,
-              remoteAid: id.oid, remoteBvid: id.bvid,
-              remoteCid: id.cid, remotePage: id.page,
-            );
-            switch (kind) {
-              case PartMatch.exact:
-              case PartMatch.byPage:
-                candidates.add(e);
-                fallback = kind == PartMatch.byPage;
-              case PartMatch.otherPart:
-                reasons[e] ??= '同一投稿返回了其他分 P（CID ${id.cid ?? "未知"}）';
-              case PartMatch.conflict:
-                reasons[e] = '云端与缓存的投稿编号冲突';
-              case PartMatch.missingId:
-                reasons[e] ??= '云端缺少可用的 CID 或分 P 序号';
-              case PartMatch.unrelated:
-                break;
-            }
-          }
-          if (candidates.length != 1) {
-            for (final e in candidates) {
-              reasons[e] = '同一分 P 对应多个缓存，跳过';
-            }
-            continue;
-          }
-          entry = candidates.single;
-        } else if (id.business == 'pgc' || id.business == 'cheese') {
-          entry = episodes[(id.business, id.epid)];
+        _checkWatchProgressAccount(account);
+        if (!page.isSuccess) {
+          final msg = page is Error ? page.errMsg : null;
+          throw StateError(
+            msg != null && msg.isNotEmpty
+                ? '读取云端观看历史失败：$msg'
+                : '读取云端观看历史失败',
+          );
         }
-        if (entry == null || matches.containsKey(entry)) continue;
-        if (!_matchesWatchHistory(entry, id)) {
-          reasons[entry] = '云端与缓存的视频编号冲突';
-          continue;
-        }
-        final seconds = item.progress;
-        if (seconds == null || seconds < -1) {
-          reasons[entry] = '云端进度缺失或无效';
-          continue;
-        }
-        if (fallback) byPage.add(entry);
-        matches[entry] = seconds == -1
-            ? DownloadWatchProgress.completed
-            : DownloadWatchProgress.position(
-                seconds * Duration.millisecondsPerSecond,
-                entry.totalTimeMilli,
-              );
-      }
-      if (matches.length == entries.length) {
-        stop = ScanStop.complete;
-        break;
-      }
-      final last = history.last;
-      final next = data.cursor ?? (
-        max: last.history.oid ?? 0,
-        viewAt: last.viewAt ?? 0,
-        business: last.history.business,
-      );
-      final reason = scan.advance(next, fromServer: data.cursor != null);
-      if (reason != null) {
-        stop = reason;
-        break;
-      }
-    }
+        return page.data;
+      },
+    );
 
     _checkWatchProgressAccount(account);
     final currentEntries = Set<BiliDownloadEntryInfo>.identity()
       ..addAll(downloadList);
     final updates = <String, int>{};
+    final unmatchedEntries = <UnmatchedWatchEntry>[];
     final details = <String>[];
     var total = 0, completed = 0, retained = 0, unmatched = 0;
     final mid = account.mid;
     for (final entry in entries) {
       if (!currentEntries.contains(entry)) continue;
       total++;
-      if (!matches.containsKey(entry)) {
+      if (!scanResult.matches.containsKey(entry)) {
         unmatched++;
         final part = entry.pageData?.page;
         final title = part == null ? entry.showTitle : '${entry.title} · P$part';
-        final reason = reasons[entry] ?? (stop == ScanStop.end
-            ? '返回的观看历史中没有对应记录'
-            : '本轮已查询的历史中没有对应记录');
-        final report = VideoHttp.reportFailure(account, entry.cid);
-        details.add('$title\nCID ${entry.cid} · $reason'
-            '${report == null ? "" : "\n$report"}');
+        final reason =
+            scanResult.reasons[entry] ??
+            (scanResult.stop == ScanStop.end
+                ? '返回的观看历史中没有对应记录'
+                : '本轮已查询的历史中没有对应记录');
+        final item = (
+          entry: entry,
+          title: title,
+          reason: reason,
+          reportHint: _reportHintForEntry(entry.cid),
+        );
+        unmatchedEntries.add(item);
+        details.add(_formatUnmatchedDetail(item));
         continue;
       }
-      final cloud = matches[entry];
+      final cloud = scanResult.matches[entry];
       final local = _watchProgress.read(
         entry.cid,
         entry.totalTimeMilli,
@@ -315,9 +277,133 @@ class DownloadService extends GetxService {
       completed: completed,
       retained: retained,
       unmatched: unmatched,
-      summary: '查询 ${scan.pages} 页，${scan.rows} 条历史 · ${stop.label}\n'
-          '按分 P 序号补匹配 ${byPage.length} 个',
+      summary:
+          '查询 ${scanResult.pages} 页，${scanResult.rows} 条历史 · ${scanResult.stop.label}\n'
+          '按分 P 序号补匹配 ${scanResult.matchedByPage.length} 个',
       details: details,
+      unmatchedEntries: unmatchedEntries,
+    );
+  }
+
+  /// On-demand status check for unmatched ordinary uploads, deduplicated by
+  /// `aid` and capped at [maxUniqueAids] requests to avoid triggering rate
+  /// limits.
+  Future<Map<int, String>> diagnoseArchiveStatuses(
+    Iterable<BiliDownloadEntryInfo> entries, {
+    LoginAccount? account,
+    int maxUniqueAids = 20,
+  }) async {
+    final byAid = <int, BiliDownloadEntryInfo>{};
+    for (final entry in entries) {
+      if (entry.ep != null || entry.avid <= 0) continue;
+      byAid.putIfAbsent(entry.avid, () => entry);
+      if (byAid.length >= maxUniqueAids) break;
+    }
+
+    final result = <int, String>{};
+    for (final pair in byAid.entries) {
+      final status = await VideoHttp.videoStatus(
+        aid: pair.value.avid,
+        bvid: pair.value.bvid,
+        account: account,
+      );
+      result[pair.key] = describeArchiveStatus(status.code, status.message);
+    }
+    return result;
+  }
+
+  /// On-demand targeted lookup for unmatched entries using Bilibili's history
+  /// search API. Candidates are still verified strictly through
+  /// [matchHistoryItems] (never trusting title alone).
+  Future<WatchProgressSearchRecoveryResult> recoverUnmatchedFromHistorySearch(
+    LoginAccount account,
+    Iterable<BiliDownloadEntryInfo> unmatchedEntries, {
+    int maxQueries = 10,
+  }) async {
+    await waitForInitialization;
+    final list = unmatchedEntries.toList();
+    if (list.isEmpty) {
+      return (
+        searched: 0,
+        matched: 0,
+        updated: 0,
+        completed: 0,
+        retained: 0,
+        recoveredEntries: Set<BiliDownloadEntryInfo>.identity(),
+      );
+    }
+
+    final targets = list.map(_toHistoryTarget).toList();
+    final keywords = <String>{};
+    for (final entry in list) {
+      final rawTitle = entry.title.trim();
+      if (rawTitle.isEmpty) continue;
+      final keyword = rawTitle.length > 24
+          ? rawTitle.substring(0, 24).trim()
+          : rawTitle;
+      if (keyword.isNotEmpty) {
+        keywords.add(keyword);
+      }
+      if (keywords.length >= maxQueries) break;
+    }
+
+    final matches = Map<BiliDownloadEntryInfo, int?>.identity();
+    var searched = 0;
+    for (final keyword in keywords) {
+      if (matches.length == targets.length) break;
+      _checkWatchProgressAccount(account);
+      searched++;
+      final res = await UserHttp.searchHistory(
+        pn: 1,
+        keyword: keyword,
+        account: account,
+      );
+      _checkWatchProgressAccount(account);
+      if (!res.isSuccess) continue;
+      final items = res.data.list;
+      if (items == null || items.isEmpty) continue;
+      matchHistoryItems<BiliDownloadEntryInfo>(
+        targets: targets,
+        items: items,
+        existingMatches: matches,
+      );
+    }
+
+    final currentEntries = Set<BiliDownloadEntryInfo>.identity()
+      ..addAll(downloadList);
+    final updates = <String, int>{};
+    final recovered = Set<BiliDownloadEntryInfo>.identity();
+    var completed = 0, retained = 0;
+    final mid = account.mid;
+    for (final pair in matches.entries) {
+      final entry = pair.key;
+      if (!currentEntries.contains(entry)) continue;
+      recovered.add(entry);
+      final cloud = pair.value;
+      final local = _watchProgress.read(
+        entry.cid,
+        entry.totalTimeMilli,
+        mid: mid,
+      );
+      final next = DownloadWatchProgress.farther(local, cloud);
+      if (next != null && next != local) {
+        updates[DownloadWatchProgress.key(entry.cid, mid)] = next;
+        if (next == DownloadWatchProgress.completed) completed++;
+      } else if (local != cloud && local != null) {
+        retained++;
+      }
+    }
+    if (updates.isNotEmpty) {
+      await GStorage.watchProgress.putAll(updates);
+    }
+
+    return (
+      searched: searched,
+      matched: recovered.length,
+      updated: updates.length - completed,
+      completed: completed,
+      retained: retained,
+      recoveredEntries: recovered,
     );
   }
 
@@ -325,18 +411,6 @@ class DownloadService extends GetxService {
     if (!identical(account, Accounts.history)) {
       throw StateError('观看历史账号已切换，请重新同步');
     }
-  }
-
-  static bool _matchesWatchHistory(BiliDownloadEntryInfo entry, History item) {
-    if (item.cid case final cid? when cid != entry.cid) return false;
-    if (entry.ep != null) return true;
-    if (item.oid case final aid? when aid > 0 && aid != entry.avid) {
-      return false;
-    }
-    if (item.bvid case final bvid? when bvid.isNotEmpty && bvid != entry.bvid) {
-      return false;
-    }
-    return true;
   }
 
   var cachePlayInfo = Pref.cachePlayInfo;
