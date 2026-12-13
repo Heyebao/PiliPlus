@@ -11,7 +11,7 @@ import 'package:collection/collection.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart' show Text;
-import 'package:flutter/material.dart' as ui;
+import 'package:material_ui/material_ui.dart' as ui;
 
 class DownloadController extends GetxController
     with BaseMultiSelectMixin<DownloadSeasonInfo> {
@@ -62,21 +62,20 @@ class DownloadController extends GetxController
       SmartDialog.showToast(message);
       return;
     }
-    await ui.showDialog<void>(
-      context: context,
+    await SmartDialog.show(
       builder: (ctx) => ui.AlertDialog(
         title: const ui.Text('观看进度同步结果'),
         content: ui.SizedBox(
           width: 420,
           child: ui.SingleChildScrollView(
-            child: ui.SelectableText(
+            child: ui.Text(
               '$message\n\n未匹配详情\n\n${details.join("\n\n")}',
             ),
           ),
         ),
         actions: [
           ui.TextButton(
-            onPressed: () => ui.Navigator.of(ctx).pop(),
+            onPressed: SmartDialog.dismiss,
             child: const ui.Text('关闭'),
           ),
         ],
