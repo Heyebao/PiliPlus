@@ -27,7 +27,7 @@ class DownloadController extends GetxController
 
   Future<WatchProgressMergeResult> importWatchProgressJson(
     Map<String, dynamic> raw,
-  ) async {
+  ) {
     final incoming = WatchProgressBackup.parseJsonObject(raw);
     return WatchProgressBackup.mergeIntoBox(GStorage.watchProgress, incoming);
   }
