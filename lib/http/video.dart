@@ -765,6 +765,12 @@ abstract final class VideoHttp {
     );
   }
 
+  // Only keep the latest result per account and CID for this process.
+  static final _reports = <(Object, Object), (Object, String?)>{};
+
+  static String? reportFailure(Object account, int cid) =>
+      _reports[(account, cid)]?.$2;
+
   // 视频播放进度
   static Future<void> heartBeat({
     Object? aid,
@@ -775,22 +781,39 @@ abstract final class VideoHttp {
     Object? seasonId,
     Object? subType,
     required VideoType videoType,
-  }) {
-    final isPugv = videoType == VideoType.pugv;
-    return Request().post(
-      Api.heartBeat,
-      data: {
-        if (isPugv) 'aid': ?aid else 'bvid': ?bvid,
-        'cid': cid,
-        'epid': ?epid,
-        'sid': ?seasonId,
-        'type': videoType.type,
-        'sub_type': ?subType,
-        'played_time': progress,
-        'csrf': Accounts.heartbeat.csrf,
-      },
-      options: Options(contentType: Headers.formUrlEncodedContentType),
-    );
+  }) async {
+    final key = (Accounts.heartbeat as Object, cid);
+    final token = Object();
+    _reports.remove(key);
+    _reports[key] = (token, null);
+    if (_reports.length > 256) _reports.remove(_reports.keys.first);
+    String? error;
+    try {
+      final isPugv = videoType == VideoType.pugv;
+      final response = await Request().post(
+        Api.heartBeat,
+        data: {
+          if (isPugv) 'aid': ?aid else 'bvid': ?bvid,
+          'cid': cid,
+          'epid': ?epid,
+          'sid': ?seasonId,
+          'type': videoType.type,
+          'sub_type': ?subType,
+          'played_time': progress,
+          'csrf': Accounts.heartbeat.csrf,
+        },
+        options: Options(contentType: Headers.formUrlEncodedContentType),
+      );
+      if (response.data['code'] != 0) {
+        error = '最近一次进度上报被拒绝（代码 ${response.data["code"]}）';
+      }
+    } catch (_) {
+      error = '最近一次进度上报请求失败';
+    } finally {
+      if (identical(_reports[key]?.$1, token)) {
+        _reports[key] = (token, error);
+      }
+    }
   }
 
   static Future<void> medialistHistory({

@@ -1,3 +1,4 @@
+import 'package:PiliPlus/services/download/history_scan.dart';
 import 'dart:io';
 
 import 'package:PiliPlus/models_new/history/data.dart';
@@ -6,6 +7,43 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 
 void main() {
+  group('offline history matching', () {
+    PartMatch match({int? cid, int? aid = 101, int? page = 2, String? bv}) =>
+        matchPart(
+          aid: 101, bvid: 'BVtest', cid: 202, page: 2,
+          remoteAid: aid, remoteBvid: bv, remoteCid: cid, remotePage: page,
+        );
+
+    test('exact cid and conflicting ids', () {
+      expect(match(cid: 202, page: 1), PartMatch.exact);
+      expect(match(cid: 202, aid: 102), PartMatch.conflict);
+      expect(match(cid: 202, bv: 'BVother'), PartMatch.conflict);
+    });
+    test('missing cid requires both video and page', () {
+      expect(match(), PartMatch.byPage);
+      expect(match(cid: 0, aid: null, bv: 'BVtest'), PartMatch.byPage);
+      expect(match(aid: null), PartMatch.unrelated);
+      expect(match(page: null), PartMatch.missingId);
+      expect(match(page: 0), PartMatch.missingId);
+    });
+    test('never borrow a sibling position', () {
+      expect(match(cid: 203), PartMatch.otherPart);
+      expect(match(page: 1), PartMatch.otherPart);
+      expect(match(aid: 102, bv: 'BVtest'), PartMatch.conflict);
+    });
+    test('distinguish repeated, invalid and exhausted cursors', () {
+      final scan = HistoryScan();
+      const first = (max: 11, viewAt: 200, business: 'archive');
+      expect(scan.advance(first, fromServer: true), isNull);
+      expect(scan.advance(first, fromServer: true), ScanStop.repeat);
+      const back = (max: 10, viewAt: 201, business: 'archive');
+      expect(scan.advance(back, fromServer: true), ScanStop.reversed);
+      const zero = (max: 0, viewAt: 0, business: null);
+      expect(scan.advance(zero, fromServer: false), ScanStop.invalid);
+      expect(scan.advance(zero, fromServer: true), ScanStop.end);
+    });
+  });
+
   late Directory tempDir;
   late Box<int> box;
   late DownloadWatchProgress progress;

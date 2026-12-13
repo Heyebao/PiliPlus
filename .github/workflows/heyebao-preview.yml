@@ -62,7 +62,7 @@ jobs:
           EOF
       - name: Build independent ARM64 package
         run: |
-          flutter build apk --release --target-platform android-arm64 --android-project-arg dev=1 --build-name="2.2.1-preview.$GITHUB_RUN_NUMBER" --build-number="$((6000+GITHUB_RUN_NUMBER))" --no-pub
+          flutter build apk --release --target-platform android-arm64 --android-project-arg dev=1 --build-name="2.2.2-preview.$GITHUB_RUN_NUMBER" --build-number="$((6000+GITHUB_RUN_NUMBER))" --no-pub
           cp build/app/outputs/flutter-apk/app-release.apk PiliPlus-dev-arm64-v8a.apk
       - uses: actions/upload-artifact@v4
         with:
@@ -80,5 +80,5 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="2.2.1-preview.$GITHUB_RUN_NUMBER"
-          gh release create "$tag" PiliPlus-dev-arm64-v8a.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "PiliPlus dev $tag" --notes "Android arm64-v8a · com.example.piliplus.dev · 离线观看进度同步测试。与原版独立安装，缓存不共享。未配置固定签名时，后续构建无法覆盖安装。"
+          tag="2.2.2-preview.$GITHUB_RUN_NUMBER"
+          gh release create "$tag" PiliPlus-dev-arm64-v8a.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "PiliPlus dev $tag" --notes "Android arm64-v8a · com.example.piliplus.dev · 新增未匹配明细、分页诊断、缺失 CID 时的分 P 匹配、切集上报检查。与原版独立安装，缓存不共享。未配置固定签名时，后续构建无法覆盖安装。"

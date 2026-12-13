@@ -11,6 +11,7 @@ import 'package:collection/collection.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart' show Text;
+import 'package:flutter/material.dart' as ui;
 
 class DownloadController extends GetxController
     with BaseMultiSelectMixin<DownloadSeasonInfo> {
@@ -30,8 +31,10 @@ class DownloadController extends GetxController
     _syncingWatchProgress = true;
     SmartDialog.showLoading(msg: '正在同步观看进度');
     String message;
+    List<String> details = const [];
     try {
       final result = await _downloadService.syncWatchProgress(account);
+      details = result.details;
       final unchanged =
           result.total -
           result.updated -
@@ -43,8 +46,8 @@ class DownloadController extends GetxController
           : '已缓存 ${result.total} 个\n'
                 '更新进度 ${result.updated} 个，新增已看完 ${result.completed} 个\n'
                 '保留本地 ${result.retained} 个，无变化 $unchanged 个\n'
-                '本次未匹配 ${result.unmatched} 个'
-                '${result.limited ? '\n部分较早的历史记录未检查' : ''}';
+                '本次未匹配 ${result.unmatched} 个\n'
+                '${result.summary}';
     } on StateError catch (error) {
       message = error.message;
     } catch (_) {
@@ -53,7 +56,32 @@ class DownloadController extends GetxController
       await SmartDialog.dismiss(status: SmartStatus.loading);
       _syncingWatchProgress = false;
     }
-    SmartDialog.showToast(message);
+    final context = Get.context;
+    if (context == null || !context.mounted || isClosed) return;
+    if (details.isEmpty) {
+      SmartDialog.showToast(message);
+      return;
+    }
+    await ui.showDialog<void>(
+      context: context,
+      builder: (ctx) => ui.AlertDialog(
+        title: const ui.Text('观看进度同步结果'),
+        content: ui.SizedBox(
+          width: 420,
+          child: ui.SingleChildScrollView(
+            child: ui.SelectableText(
+              '$message\n\n未匹配详情\n\n${details.join("\n\n")}',
+            ),
+          ),
+        ),
+        actions: [
+          ui.TextButton(
+            onPressed: () => ui.Navigator.of(ctx).pop(),
+            child: const ui.Text('关闭'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override

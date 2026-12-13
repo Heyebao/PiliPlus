@@ -151,6 +151,11 @@ class LocalIntroController extends CommonIntroController {
     BiliDownloadEntryInfo? entry,
   }) {
     entry ??= list[index];
+    // Capture the outgoing IDs and position before onReset clears playedTime.
+    if (videoDetailCtr.cid.value != entry.cid) {
+      videoDetailCtr.plPlayerController.saveDownloadPlayback();
+      videoDetailCtr.makeHeartBeat();
+    }
     videoDetailCtr
       ..onReset()
       ..cover.value = entry.cover

@@ -14,7 +14,7 @@ import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
 import 'package:PiliPlus/models_new/download/bili_download_media_file_info.dart';
-import 'package:PiliPlus/models_new/history/data.dart';
+import 'package:PiliPlus/services/download/history_scan.dart';
 import 'package:PiliPlus/models_new/history/history.dart';
 import 'package:PiliPlus/models_new/pgc/pgc_info_model/episode.dart' as pgc;
 import 'package:PiliPlus/models_new/pgc/pgc_info_model/result.dart';
@@ -52,7 +52,8 @@ typedef WatchProgressSyncResult = ({
   int completed,
   int retained,
   int unmatched,
-  bool limited,
+  String summary,
+  List<String> details,
 });
 
 class DownloadService extends GetxService {
@@ -146,23 +147,27 @@ class DownloadService extends GetxService {
   ) async {
     await waitForInitialization;
     final entries = downloadList.toList();
-    final videos = {
-      for (final e in entries)
-        if (e.ep == null) e.cid: e,
-    };
+    final videos = entries.where((e) => e.ep == null).toList();
+    final byAid = groupBy(videos, (e) => e.avid);
+    final byBvid = groupBy(videos, (e) => e.bvid);
+    final byCid = groupBy(videos, (e) => e.cid);
     final episodes = {
       for (final e in entries)
         if (e.ep case final ep?)
           (ep.from == VideoType.pugv.name ? 'cheese' : 'pgc', ep.episodeId): e,
     };
     final matches = Map<BiliDownloadEntryInfo, int?>.identity();
+    final scan = HistoryScan();
+    final reasons = Map<BiliDownloadEntryInfo, String>.identity();
+    final byPage = Set<BiliDownloadEntryInfo>.identity();
+    var stop = ScanStop.limit;
     const pageSize = 30;
-    const maxPages = 40;
-    var reachedEnd = false;
-    HistoryCursor cursor = (max: 0, viewAt: 0, business: null);
-    final seenCursors = {cursor};
-
-    for (var i = 0; i < maxPages && matches.length < entries.length; i++) {
+    for (var i = 0; i < 40; i++) {
+      if (matches.length == entries.length) {
+        stop = ScanStop.complete;
+        break;
+      }
+      final cursor = scan.cursor;
       _checkWatchProgressAccount(account);
       final page = await UserHttp.historyList(
         type: 'all',
@@ -179,60 +184,97 @@ class DownloadService extends GetxService {
           msg != null && msg.isNotEmpty ? '读取云端观看历史失败：$msg' : '读取云端观看历史失败',
         );
       }
+      scan.pages++;
       final data = page.data;
       final history = data.list;
       if (history == null || history.isEmpty) {
-        reachedEnd = true;
+        stop = history == null ? ScanStop.missing : ScanStop.end;
         break;
       }
+      scan.rows += history.length;
       for (final item in history) {
         final id = item.history;
-        final entry = switch (id.business) {
-          'archive' => videos[id.cid],
-          'pgc' || 'cheese' => episodes[(id.business, id.epid)],
-          _ => null,
-        };
-        if (entry == null || !_matchesWatchHistory(entry, id)) continue;
+        BiliDownloadEntryInfo? entry;
+        var fallback = false;
+        if (id.business == 'archive') {
+          final candidates = <BiliDownloadEntryInfo>[];
+          final relevant = Set<BiliDownloadEntryInfo>.identity()
+            ..addAll(byAid[id.oid] ?? const <BiliDownloadEntryInfo>[])
+            ..addAll(byCid[id.cid] ?? const <BiliDownloadEntryInfo>[]);
+          if (id.bvid?.isNotEmpty == true) {
+            relevant.addAll(byBvid[id.bvid] ?? const <BiliDownloadEntryInfo>[]);
+          }
+          for (final e in relevant) {
+            final kind = matchPart(
+              aid: e.avid, bvid: e.bvid, cid: e.cid, page: e.pageData?.page,
+              remoteAid: id.oid, remoteBvid: id.bvid,
+              remoteCid: id.cid, remotePage: id.page,
+            );
+            switch (kind) {
+              case PartMatch.exact:
+              case PartMatch.byPage:
+                candidates.add(e);
+                fallback = kind == PartMatch.byPage;
+              case PartMatch.otherPart:
+                reasons[e] ??= '同一投稿返回了其他分 P（CID ${id.cid ?? "未知"}）';
+              case PartMatch.conflict:
+                reasons[e] = '云端与缓存的投稿编号冲突';
+              case PartMatch.missingId:
+                reasons[e] ??= '云端缺少可用的 CID 或分 P 序号';
+              case PartMatch.unrelated:
+                break;
+            }
+          }
+          if (candidates.length != 1) {
+            for (final e in candidates) {
+              reasons[e] = '同一分 P 对应多个缓存，跳过';
+            }
+            continue;
+          }
+          entry = candidates.single;
+        } else if (id.business == 'pgc' || id.business == 'cheese') {
+          entry = episodes[(id.business, id.epid)];
+        }
+        if (entry == null || matches.containsKey(entry)) continue;
+        if (!_matchesWatchHistory(entry, id)) {
+          reasons[entry] = '云端与缓存的视频编号冲突';
+          continue;
+        }
         final seconds = item.progress;
-        if (seconds == null || seconds < -1) continue;
-        matches.putIfAbsent(entry, () {
-          return seconds == -1
-              ? DownloadWatchProgress.completed
-              : DownloadWatchProgress.position(
-                  seconds * Duration.millisecondsPerSecond,
-                  entry.totalTimeMilli,
-                );
-        });
+        if (seconds == null || seconds < -1) {
+          reasons[entry] = '云端进度缺失或无效';
+          continue;
+        }
+        if (fallback) byPage.add(entry);
+        matches[entry] = seconds == -1
+            ? DownloadWatchProgress.completed
+            : DownloadWatchProgress.position(
+                seconds * Duration.millisecondsPerSecond,
+                entry.totalTimeMilli,
+              );
+      }
+      if (matches.length == entries.length) {
+        stop = ScanStop.complete;
+        break;
       }
       final last = history.last;
-      final lastBusiness = last.history.business;
-      final next =
-          data.cursor ??
-          (
-            max: last.history.oid ?? 0,
-            viewAt: last.viewAt ?? 0,
-            business: lastBusiness != null && lastBusiness.isNotEmpty
-                ? lastBusiness
-                : null,
-          );
-      if (next.max <= 0 || next.viewAt <= 0) {
-        reachedEnd =
-            data.cursor != null &&
-            data.cursor!.max == 0 &&
-            data.cursor!.viewAt == 0;
+      final next = data.cursor ?? (
+        max: last.history.oid ?? 0,
+        viewAt: last.viewAt ?? 0,
+        business: last.history.business,
+      );
+      final reason = scan.advance(next, fromServer: data.cursor != null);
+      if (reason != null) {
+        stop = reason;
         break;
       }
-      if ((cursor.viewAt != 0 && next.viewAt > cursor.viewAt) ||
-          !seenCursors.add(next)) {
-        break;
-      }
-      cursor = next;
     }
 
     _checkWatchProgressAccount(account);
     final currentEntries = Set<BiliDownloadEntryInfo>.identity()
       ..addAll(downloadList);
     final updates = <String, int>{};
+    final details = <String>[];
     var total = 0, completed = 0, retained = 0, unmatched = 0;
     final mid = account.mid;
     for (final entry in entries) {
@@ -240,6 +282,14 @@ class DownloadService extends GetxService {
       total++;
       if (!matches.containsKey(entry)) {
         unmatched++;
+        final part = entry.pageData?.page;
+        final title = part == null ? entry.showTitle : '${entry.title} · P$part';
+        final reason = reasons[entry] ?? (stop == ScanStop.end
+            ? '返回的观看历史中没有对应记录'
+            : '本轮已查询的历史中没有对应记录');
+        final report = VideoHttp.reportFailure(account, entry.cid);
+        details.add('$title\nCID ${entry.cid} · $reason'
+            '${report == null ? "" : "\n$report"}');
         continue;
       }
       final cloud = matches[entry];
@@ -265,7 +315,9 @@ class DownloadService extends GetxService {
       completed: completed,
       retained: retained,
       unmatched: unmatched,
-      limited: !reachedEnd && unmatched > 0,
+      summary: '查询 ${scan.pages} 页，${scan.rows} 条历史 · ${stop.label}\n'
+          '按分 P 序号补匹配 ${byPage.length} 个',
+      details: details,
     );
   }
 
