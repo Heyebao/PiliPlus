@@ -1,0 +1,65 @@
+name: PiliPlus Android preview
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/heyebao-preview.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.repository == 'Heyebao/PiliPlus' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: zulu
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version-file: pubspec.yaml
+          cache: true
+      - shell: pwsh
+        run: lib/scripts/patch.ps1 android
+      - run: flutter test test/services/download/watch_progress_test.dart
+      - name: Use configured signing key when available
+        env:
+          KEY: ${{ secrets.SIGN_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [[ -n "$KEY" ]]; then
+            umask 077
+            printf %s "$KEY" | base64 -d > android/app/key.jks
+            printf 'storeFile=key.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > android/key.properties
+          else
+            echo "::warning::One-off preview signature. Configure signing secrets before distributing updates."
+          fi
+      - name: Build independent ARM64 package
+        run: |
+          flutter build apk --release --target-platform android-arm64 --android-project-arg dev=1 --build-name="2.2.1-preview.$GITHUB_RUN_NUMBER" --build-number="$((6000+GITHUB_RUN_NUMBER))" --no-pub
+          cp build/app/outputs/flutter-apk/app-release.apk PiliPlus-dev-arm64-v8a.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preview
+          path: PiliPlus-dev-arm64-v8a.apk
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: preview
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="2.2.1-preview.$GITHUB_RUN_NUMBER"
+          gh release create "$tag" PiliPlus-dev-arm64-v8a.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "PiliPlus dev $tag" --notes "Android arm64-v8a · com.example.piliplus.dev · 离线观看进度同步测试。与原版独立安装，缓存不共享。未配置固定签名时，后续构建无法覆盖安装。"
