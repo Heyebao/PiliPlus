@@ -54,8 +54,11 @@ class DownloadController extends GetxController
           result.retained -
           result.unmatched;
       message = result.total == 0
-          ? '暂无已下载的视频'
-          : '已缓存 ${result.total} 个\n'
+          ? (result.uploaded > 0
+                ? '已补传云端 ${result.uploaded} 个播放进度'
+                : '暂无已下载的视频')
+          : '已缓存 ${result.total} 个'
+                '${result.uploaded > 0 ? '，补传云端 ${result.uploaded} 个' : ''}\n'
                 '更新进度 ${result.updated} 个，新增已看完 ${result.completed} 个\n'
                 '保留本地 ${result.retained} 个，无变化 $unchanged 个\n'
                 '本次未匹配 ${result.unmatched} 个\n'
@@ -218,6 +221,7 @@ class DownloadController extends GetxController
     super.onInit();
     _loadList();
     _downloadService.flagNotifier.add(_loadList);
+    unawaited(_downloadService.autoSyncWatchProgress());
   }
 
   @override

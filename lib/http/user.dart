@@ -90,6 +90,7 @@ abstract final class UserHttp {
     String? business,
     Account? account,
     int ps = 20,
+    bool silent = false,
   }) async {
     final res = await Request().get(
       Api.historyList,
@@ -100,7 +101,12 @@ abstract final class UserHttp {
         'view_at': viewAt ?? 0,
         'business': ?business,
       },
-      options: Options(extra: {'account': account ?? Accounts.history}),
+      options: Options(
+        extra: {
+          'account': account ?? Accounts.history,
+          if (silent) 'silent': true,
+        },
+      ),
     );
     if (res.data['code'] == 0) {
       return Success(HistoryData.fromJson(res.data['data']));

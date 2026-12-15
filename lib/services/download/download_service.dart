@@ -22,6 +22,7 @@ import 'package:PiliPlus/models_new/video/video_detail/episode.dart' as ugc;
 import 'package:PiliPlus/models_new/video/video_detail/page.dart';
 import 'package:PiliPlus/models_new/video/video_play_info/subtitle.dart';
 import 'package:PiliPlus/services/download/download_manager.dart';
+import 'package:PiliPlus/services/download/pending_heartbeat.dart';
 import 'package:PiliPlus/services/download/watch_progress.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/accounts/account.dart';
@@ -36,6 +37,7 @@ import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/subtitle_utils.dart';
 import 'package:collection/collection.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart'
     show kDebugMode, debugPrint, Listenable, ValueNotifier, VoidCallback;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
@@ -58,6 +60,7 @@ typedef WatchProgressSyncResult = ({
   int completed,
   int retained,
   int unmatched,
+  int uploaded,
   String summary,
   List<String> details,
   List<UnmatchedWatchEntry> unmatchedEntries,
@@ -97,10 +100,16 @@ class DownloadService extends GetxService {
   DownloadManager? _downloadManager;
   DownloadManager? _audioDownloadManager;
 
+  static const _autoSyncCooldown = Duration(seconds: 60);
+
   late Future<void> waitForInitialization;
   late final _watchProgress = DownloadWatchProgress(GStorage.watchProgress);
   final _watchProgressRevision = ValueNotifier(0);
   late final List<StreamSubscription> _watchProgressSubscriptions;
+  DateTime? _lastWatchProgressSyncAt;
+  int? _lastWatchProgressSyncMid;
+  Future<WatchProgressSyncResult>? _watchProgressSyncTask;
+  int? _watchProgressSyncMid;
 
   Listenable get watchProgressChanges => _watchProgressRevision;
 
@@ -191,11 +200,82 @@ class DownloadService extends GetxService {
     return VideoHttp.reportFailure(heartbeatAccount, cid);
   }
 
+  Future<void> autoSyncWatchProgress() async {
+    final account = Accounts.history;
+    if (account is! LoginAccount) return;
+    if (_watchProgressSyncTask != null) return;
+
+    final now = DateTime.now();
+    final inCooldown =
+        _lastWatchProgressSyncMid == account.mid &&
+        _lastWatchProgressSyncAt != null &&
+        now.difference(_lastWatchProgressSyncAt!) < _autoSyncCooldown;
+    if (inCooldown) {
+      unawaited(PendingHeartBeatQueue.flush());
+      return;
+    }
+
+    await waitForInitialization;
+    if (downloadList.isEmpty) {
+      unawaited(PendingHeartBeatQueue.flush());
+      return;
+    }
+
+    try {
+      final results = await Connectivity().checkConnectivity();
+      if (PendingHeartBeatQueue.isOfflineResult(results)) return;
+    } catch (_) {}
+
+    if (!identical(account, Accounts.history)) return;
+    try {
+      await syncWatchProgress(account, silent: true);
+    } catch (e) {
+      if (kDebugMode) debugPrint('自动同步观看进度失败: $e');
+    }
+  }
+
   Future<WatchProgressSyncResult> syncWatchProgress(
-    LoginAccount account,
-  ) async {
+    LoginAccount account, {
+    bool silent = false,
+  }) {
+    final inFlight = _watchProgressSyncTask;
+    if (inFlight != null && _watchProgressSyncMid == account.mid) {
+      return inFlight;
+    }
+    final task = _syncWatchProgressInternal(account, silent: silent);
+    _watchProgressSyncTask = task;
+    _watchProgressSyncMid = account.mid;
+    task.whenComplete(() {
+      if (identical(_watchProgressSyncTask, task)) {
+        _watchProgressSyncTask = null;
+        _watchProgressSyncMid = null;
+      }
+    });
+    return task;
+  }
+
+  Future<WatchProgressSyncResult> _syncWatchProgressInternal(
+    LoginAccount account, {
+    required bool silent,
+  }) async {
+    final uploaded = await PendingHeartBeatQueue.flush();
     await waitForInitialization;
     final entries = downloadList.toList();
+    if (entries.isEmpty) {
+      _lastWatchProgressSyncAt = DateTime.now();
+      _lastWatchProgressSyncMid = account.mid;
+      return (
+        total: 0,
+        updated: 0,
+        completed: 0,
+        retained: 0,
+        unmatched: 0,
+        uploaded: uploaded,
+        summary: '',
+        details: const <String>[],
+        unmatchedEntries: const <UnmatchedWatchEntry>[],
+      );
+    }
     final targets = entries.map(_toHistoryTarget).toList();
     const pageSize = 30;
 
@@ -210,6 +290,7 @@ class DownloadService extends GetxService {
           business: cursor.business,
           account: account,
           ps: pageSize,
+          silent: silent,
         );
         _checkWatchProgressAccount(account);
         if (!page.isSuccess) {
@@ -271,12 +352,15 @@ class DownloadService extends GetxService {
     if (updates.isNotEmpty) {
       await GStorage.watchProgress.putAll(updates);
     }
+    _lastWatchProgressSyncAt = DateTime.now();
+    _lastWatchProgressSyncMid = account.mid;
     return (
       total: total,
       updated: updates.length - completed,
       completed: completed,
       retained: retained,
       unmatched: unmatched,
+      uploaded: uploaded,
       summary:
           '查询 ${scanResult.pages} 页，${scanResult.rows} 条历史 · ${scanResult.stop.label}\n'
           '按分 P 序号补匹配 ${scanResult.matchedByPage.length} 个',

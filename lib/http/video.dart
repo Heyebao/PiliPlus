@@ -27,6 +27,7 @@ import 'package:PiliPlus/models_new/video/video_note_list/data.dart';
 import 'package:PiliPlus/models_new/video/video_play_info/data.dart';
 import 'package:PiliPlus/models_new/video/video_relation/data.dart';
 import 'package:PiliPlus/models_new/video/video_shot/data.dart';
+import 'package:PiliPlus/services/download/pending_heartbeat.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/utils/app_sign.dart';
@@ -820,9 +821,10 @@ abstract final class VideoHttp {
     Object? seasonId,
     Object? subType,
     required VideoType videoType,
+    bool isTerminal = false,
   }) async {
     final account = Accounts.heartbeat;
-    if (!account.isLogin) {
+    if (account is! LoginAccount) {
       return;
     }
     final key = (account as Object, cid);
@@ -832,26 +834,26 @@ abstract final class VideoHttp {
     if (_reports.length > 256) _reports.remove(_reports.keys.first);
     String? error;
     try {
-      final isPugv = videoType == VideoType.pugv;
-      final response = await Request().post(
-        Api.heartBeat,
-        data: {
-          if (isPugv) 'aid': ?aid else 'bvid': ?bvid,
-          'cid': cid,
-          'epid': ?epid,
-          'sid': ?seasonId,
-          'type': videoType.type,
-          'sub_type': ?subType,
-          'played_time': progress,
-          'csrf': account.csrf,
-        },
-        options: Options(
-          contentType: Headers.formUrlEncodedContentType,
-          extra: {'account': account},
-        ),
+      final outcome = await PendingHeartBeatQueue.report(
+        account: account,
+        aid: aid,
+        bvid: bvid,
+        cid: cid,
+        progress: progress,
+        epid: epid,
+        seasonId: seasonId,
+        subType: subType,
+        videoType: videoType,
+        isTerminal: isTerminal,
       );
-      if (response.data['code'] != 0) {
-        error = '最近一次进度上报被拒绝（代码 ${response.data["code"]}）';
+      if (outcome.result != HeartBeatSendResult.success) {
+        if (outcome.queued) {
+          error = '最近一次进度上报未成功，已加入待补传队列，联网后自动补传';
+        } else if (outcome.code != null) {
+          error = '最近一次进度上报被拒绝（代码 ${outcome.code}）';
+        } else {
+          error = '最近一次进度上报请求失败';
+        }
       }
     } catch (_) {
       error = '最近一次进度上报请求失败';

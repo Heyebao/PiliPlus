@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: 'Base semver for preview tag (e.g. 2.2.3 -> 2.2.3-preview.<run_number>)'
+        description: 'Base semver for preview tag (e.g. 2.2.4 -> 2.2.4-preview.<run_number>)'
         required: false
-        default: '2.2.3'
+        default: '2.2.4'
         type: string
       prerelease:
         description: 'Mark GitHub Release as pre-release'
@@ -47,6 +47,8 @@ jobs:
             lib/services/download/watch_progress.dart \
             lib/services/download/watch_progress_backup.dart \
             lib/services/download/history_scan.dart \
+            lib/services/download/pending_heartbeat_store.dart \
+            lib/services/download/pending_heartbeat.dart \
             lib/services/download/download_service.dart \
             lib/pages/download/download/controller.dart \
             lib/pages/download/download/view.dart \
@@ -55,9 +57,10 @@ jobs:
             lib/utils/config_archive.dart \
             lib/utils/update.dart \
             lib/http/video.dart \
-            test/services/download/watch_progress_test.dart
+            test/services/download/watch_progress_test.dart \
+            test/services/download/pending_heartbeat_test.dart
       - name: Run watch progress and backup tests
-        run: flutter test test/services/download/watch_progress_test.dart
+        run: flutter test test/services/download/watch_progress_test.dart test/services/download/pending_heartbeat_test.dart
 
   build:
     needs: test
@@ -95,7 +98,7 @@ jobs:
             tag="${GITHUB_REF#refs/tags/}"
             tag="${tag#v}"
           else
-            base="${INPUT_VERSION:-2.2.3}"
+            base="${INPUT_VERSION:-2.2.4}"
             tag="${base}-preview.${GITHUB_RUN_NUMBER}"
           fi
           build_code="$((6000 + GITHUB_RUN_NUMBER))"
@@ -208,6 +211,8 @@ jobs:
           - APK 文件 SHA-256: \`${APK_SHA256}\`
 
           ### 本版亮点
+          - 离线缓存页静默自动拉取云端观看进度（60 秒冷却防抖，断网/弱网静默跳过不弹报错）。
+          - 断网/隧道看完后联网自动补传云端进度（持久化待补传队列，支持重连、启动、切回前台与下次心跳自动补传，离线番剧/课程也按真实剧集参数上报）。
           - 固定签名校验与发布阻断：禁止缺失签名密钥时回退临时签名，Obtainium 可长期直接覆盖升级。
           - 独立观看进度备份：支持离线缓存页本地 JSON 导入/导出、WebDAV 独立快照安全合并与全量数据包归档。
           - 同步诊断升级：统一分 P 匹配引擎、无痕模式上报状态提示，以及未匹配明细按需检查稿件状态（62012/-404）与按标题补查老历史。

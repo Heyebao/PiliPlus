@@ -1683,6 +1683,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         seasonId: seasonId ?? _seasonId,
         subType: pgcType ?? _pgcType,
         videoType: videoType ?? _videoType,
+        isTerminal: isManual || type == .completed,
       );
     }
 

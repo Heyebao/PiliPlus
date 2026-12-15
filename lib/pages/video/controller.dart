@@ -769,10 +769,10 @@ class VideoDetailController extends GetxController
       bvid: bvid,
       cid: cid.value,
       autoplay: autoplay ?? _autoPlay.value,
-      epid: isUgc ? null : epId,
-      seasonId: isUgc ? null : seasonId,
-      pgcType: isUgc ? null : pgcType,
-      videoType: videoType,
+      epid: _heartbeatEpId,
+      seasonId: _heartbeatSeasonId,
+      pgcType: _heartbeatPgcType,
+      videoType: _heartbeatVideoType,
       onInit: () {
         videoState.value = true;
         setSubtitle(vttSubtitlesIndex.value);
@@ -1251,6 +1251,23 @@ class VideoDetailController extends GetxController
     }
   }
 
+  VideoType get _heartbeatVideoType {
+    if (!isFileSource) return videoType;
+    final ep = entry.ep;
+    if (ep == null) return VideoType.ugc;
+    return ep.from == VideoType.pugv.name ? VideoType.pugv : VideoType.pgc;
+  }
+
+  int? get _heartbeatEpId =>
+      isFileSource ? entry.ep?.episodeId : (isUgc ? null : epId);
+
+  int? get _heartbeatSeasonId => isFileSource
+      ? int.tryParse(entry.seasonId ?? '')
+      : (isUgc ? null : seasonId);
+
+  int? get _heartbeatPgcType =>
+      isFileSource ? entry.ep?.seasonType : (isUgc ? null : pgcType);
+
   void makeHeartBeat() {
     if (plPlayerController.enableHeart &&
         !plPlayerController.playerStatus.isCompleted &&
@@ -1267,10 +1284,10 @@ class VideoDetailController extends GetxController
           aid: aid,
           bvid: bvid,
           cid: cid.value,
-          epid: isUgc ? null : epId,
-          seasonId: isUgc ? null : seasonId,
-          pgcType: isUgc ? null : pgcType,
-          videoType: videoType,
+          epid: _heartbeatEpId,
+          seasonId: _heartbeatSeasonId,
+          pgcType: _heartbeatPgcType,
+          videoType: _heartbeatVideoType,
         );
       } catch (_) {}
     }

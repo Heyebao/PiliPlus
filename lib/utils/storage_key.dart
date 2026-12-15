@@ -266,7 +266,8 @@ abstract final class LocalCacheKey {
       blackMids = 'blackMids',
       danmakuFilterRules = 'danmakuFilterRules',
       mixinKey = 'mixinKey',
-      timeStamp = 'timeStamp';
+      timeStamp = 'timeStamp',
+      pendingHeartBeats = 'pendingHeartBeats';
 }
 
 abstract final class VideoBoxKey {
