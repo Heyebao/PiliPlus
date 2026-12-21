@@ -216,6 +216,18 @@ class DownloadController extends GetxController
   @override
   RxList<DownloadSeasonInfo> get state => seasons;
 
+  List<BiliDownloadEntryInfo> get episodes {
+    final episodes = <BiliDownloadEntryInfo>[];
+    for (final seaon in seasons) {
+      for (final page in seaon.pages) {
+        final items = page.entries..sort(downloadEntrySort);
+        final completed = items.where((e) => e.isCompleted);
+        episodes.addAllIf(completed.isNotEmpty, completed);
+      }
+    }
+    return episodes;
+  }
+
   @override
   void onInit() {
     super.onInit();
