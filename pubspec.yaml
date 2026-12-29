@@ -21,7 +21,7 @@ version: 2.2.4+6010
 
 environment:
   sdk: ">=3.14.0"
-  flutter: 3.50.3
+  flutter: 3.50.4
 
 # Dependencies specify other packages that your package needs in order to work.
 # To automatically upgrade your package dependencies to the latest versions
@@ -79,7 +79,7 @@ dependencies:
   device_info_plus: ^13.1.0
   dio: ^5.9.1
   dio_http2_adapter: ^2.7.1
-  dlna_dart: ^0.1.2
+  dlna_dart: ^0.1.4
   dynamic_color: ^2.1.0
   easy_debounce: ^2.0.3
   encrypt: ^5.0.3
@@ -106,7 +106,7 @@ dependencies:
     git:
       url: https://github.com/bggRGjQaUbCoE/flutter_sortable_wrap.git
       ref: master
-  flutter_staggered_grid_view: ^0.8.0
+  flutter_staggered_grid_view: ^0.9.0
   flutter_svg: ^2.0.14
   flutter_volume_controller: ^2.0.0
   font_awesome_flutter:

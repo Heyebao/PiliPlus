@@ -46,7 +46,8 @@ class DynTopicPage extends StatefulWidget {
 
 class _DynTopicPageState extends State<DynTopicPage>
     with DynMixin, SingleTickerProviderStateMixin, BaseFabMixin, FabMixin {
-  late ColorScheme colorScheme;
+  late ThemeData theme;
+  ColorScheme get colorScheme => theme.colorScheme;
   final DynTopicController _controller = Get.put(
     DynTopicController(),
     tag: Utils.generateRandomString(8),
@@ -55,7 +56,7 @@ class _DynTopicPageState extends State<DynTopicPage>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    colorScheme = ColorScheme.of(context);
+    theme = Theme.of(context);
   }
 
   @override
@@ -156,12 +157,18 @@ class _DynTopicPageState extends State<DynTopicPage>
     );
   }
 
+  double? _appBarHeight;
+  void _layoutCallback(double height, double topPadding) {
+    _appBarHeight = height;
+    _controller.appbarOffset = height - kToolbarHeight - topPadding;
+  }
+
   Widget _buildAppBar(LoadingState<TopDetails?> topState) {
     return switch (topState) {
       Loading() => const SliverAppBar(),
       Success(:final response) when response != null => DynamicSliverAppBar.medium(
-        onPerformLayout: (value, padding) =>
-            _controller.appbarOffset = value.height - kToolbarHeight - padding,
+        maxExtent: _appBarHeight,
+        layoutCallback: _layoutCallback,
         title: IgnorePointer(child: Text(response.topicItem!.name)),
         flexibleSpace: Stack(
           clipBehavior: .none,
@@ -217,10 +224,7 @@ class _DynTopicPageState extends State<DynTopicPage>
                   ),
                   Text(
                     response.topicItem!.name,
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: .bold,
-                    ),
+                    style: TextStyle(fontSize: 16, fontWeight: theme.bold),
                   ),
                   const SizedBox(height: 6),
                   SelectionText(
